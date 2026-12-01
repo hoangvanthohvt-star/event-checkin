@@ -706,7 +706,7 @@ function AdminList() {
       h('button', { class: 'btn small ghost', onclick: () => editMeeting(Number(F.room), Number(F.slot)) },
         meetingOf(Number(F.room), Number(F.slot)) ? 'Edit meeting' : '+ Name this meeting')) : null,
     h('p', { class: 'muted small' }, `${rows.length} results`),
-    rows.length ? h('ul', { class: 'att-list' }, rows.map((r) => AttendeeRow(r, { showPlace })))
+    rows.length ? h('ul', { class: `att-list ${showPlace ? 'wide' : ''}` }, rows.map((r) => AttendeeRow(r, { showPlace })))
       : h('div', { class: 'card empty' }, 'No matching guests.'),
   ];
 }
@@ -1400,6 +1400,7 @@ function importFile() {
   const preview = h('div', { class: 'stack' });
   let parsed = null;
   let dateInputs = [];
+  let dayChecks = [];
   let removeBox = null;
   const syncBox = h('input', { type: 'checkbox', checked: true });
 
@@ -1417,9 +1418,20 @@ function importFile() {
     const evDates = [...(S.settings.event_dates || [])].sort();
     dateInputs = parsed.blocks.map((b, i) => h('input', { type: 'date', required: true, 'aria-label': `Date for block ${i + 1}`,
       value: b.defaultDate || evDates[i] || addDays(S.date, i) }));
+    // Chọn ngày cần cập nhật: ngày bỏ tick sẽ không bị đụng tới
+    dayChecks = parsed.blocks.map((b, i) => {
+      const cb = h('input', { type: 'checkbox', checked: true, 'aria-label': `Import ${b.label || `day ${i + 1}`}` });
+      cb.addEventListener('change', () => {
+        dateInputs[i].disabled = !cb.checked;
+        cb.closest('tr').classList.toggle('skipped', !cb.checked);
+        importBtn.disabled = !dayChecks.some((c) => c.checked);
+      });
+      return cb;
+    });
     const blockTable = parsed.blocks.length ? h('div', { class: 'scroll-x' }, h('table', { class: 'preview' },
-      h('thead', null, h('tr', null, h('th', null, 'Block'), h('th', null, 'Columns'), h('th', null, 'Date'), h('th', null, 'Meetings'), h('th', null, 'Guests'))),
+      h('thead', null, h('tr', null, h('th', null, 'Import'), h('th', null, 'Block'), h('th', null, 'Columns'), h('th', null, 'Date'), h('th', null, 'Meetings'), h('th', null, 'Guests'))),
       h('tbody', null, parsed.blocks.map((b, i) => h('tr', null,
+        h('td', null, dayChecks[i]),
         h('td', null, b.label || `Day ${i + 1}`), h('td', null, b.range), h('td', null, dateInputs[i]),
         h('td', { class: 'num' }, b.meetings), h('td', { class: 'num' }, b.guests)))))) : null;
 
@@ -1443,7 +1455,7 @@ function importFile() {
         parsed.meetings.length ? `, ${parsed.meetings.length} meetings` : '',
         parsed.blocks.length ? ` over ${parsed.blocks.length} days` : parsed.rooms.length ? ` in ${parsed.rooms.length} rooms` : '',
         '. Guests already on the site (same name + company in the same room and slot) are not added twice.'),
-      parsed.blocks.length ? h('p', { class: 'small' }, 'Pick the date for each column block:') : null,
+      parsed.blocks.length ? h('p', { class: 'small' }, 'Tick the days to update and check their dates. Unticked days are not changed at all.') : null,
       blockTable, roomDefsTable,
       removeBox ? h('label', { class: 'field checkbox' }, removeBox,
         `Delete rooms not in the file: ${extra.map((r) => r.name).join(', ')} (only if they have no guests)`) : null,
@@ -1464,12 +1476,19 @@ function importFile() {
 
   const importBtn = h('button', { type: 'button', class: 'btn primary', disabled: true, onclick: async () => {
     const blockDates = dateInputs.map((i) => i.value);
-    if (blockDates.some((d) => !d)) return toast('Pick a date for every block', 'error');
-    if (new Set(blockDates).size !== blockDates.length) return toast('Each block must be a different date', 'error');
+    const picked = new Set(dayChecks.map((c, i) => (c.checked ? i : -1)).filter((i) => i >= 0));
+    if (dayChecks.length && !picked.size) return toast('Tick at least one day to import', 'error');
+    const pickedDates = [...picked].map((i) => blockDates[i]);
+    if (pickedDates.some((d) => !d)) return toast('Pick a date for every ticked day', 'error');
+    if (new Set(pickedDates).size !== pickedDates.length) return toast('Each day must have a different date', 'error');
+    // Chỉ lấy dữ liệu của các ngày được tick (file 1 sheet/phòng hoặc CSV không có khối → giữ nguyên)
+    const inPicked = (x) => x._block == null || picked.has(x._block);
+    const data = dayChecks.length ? { ...parsed, guests: parsed.guests.filter(inPicked),
+      meetings: parsed.meetings.filter(inPicked), rooms: parsed.rooms.filter(inPicked) } : parsed;
     importBtn.disabled = true;
     importBtn.textContent = 'Importing…';
     try {
-      const r = await runImport(parsed, blockDates, removeBox?.checked, syncBox.checked, async (plan) => {
+      const r = await runImport(data, blockDates, removeBox?.checked, syncBox.checked, async (plan) => {
         if (!plan.cancel.length && !plan.restore.length && !plan.mDelete.length) return true;
         const names = (list) => list.slice(0, 8).map((g) => `${g.full_name} (${roomName(g.room_id)}, ${hhmm(slotById(g.slot_id)?.start_time)}, ${fmtDate(g.event_date)})`).join('; ')
           + (list.length > 8 ? `; … and ${list.length - 8} more` : '');
@@ -1491,7 +1510,7 @@ function importFile() {
         (r.roomsRemoved ? `, ${r.roomsRemoved} unused rooms deleted` : '') +
         (r.roomsKept.length ? ` (kept ${r.roomsKept.join(', ')} because they have guests)` : ''), 'success');
       close();
-      if (blockDates.length && !blockDates.includes(S.date)) S.date = [...blockDates].sort()[0];
+      if (pickedDates.length && !pickedDates.includes(S.date)) S.date = [...pickedDates].sort()[0];
       await reloadConfig('Rooms and dates updated');
       await refresh();
     } catch (e) {

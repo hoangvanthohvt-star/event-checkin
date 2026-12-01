@@ -255,3 +255,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .eod { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .eod-text { flex: 1 1 380px; }
 .eod-text p { margin: 4px 0 0; }
+
+/* Import preview: unticked days */
+.preview tr.skipped td { opacity: .45; }
+.preview td input[type=checkbox] { width: 18px; height: 18px; }
+.att-list.wide { grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); }
