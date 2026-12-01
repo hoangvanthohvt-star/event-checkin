@@ -250,3 +250,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
   .btn.xs { min-height: 34px; min-width: 76px; }
   .icon-btn.xs { width: 34px; height: 34px; }
 }
+
+/* End-of-day / attendance record card */
+.eod { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.eod-text { flex: 1 1 380px; }
+.eod-text p { margin: 4px 0 0; }

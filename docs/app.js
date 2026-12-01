@@ -65,7 +65,7 @@ const hhmm = (t) => (t || '').slice(0, 5);
 const STATUS = {
   registered: { label: 'Registered', cls: 'st-reg' },
   checked_in: { label: 'Checked in', cls: 'st-in' },
-  no_show:    { label: 'No-show', cls: 'st-no' },
+  no_show:    { label: 'Absent (no-show)', cls: 'st-no' },
   cancelled:  { label: 'Cancelled', cls: 'st-cx' },
 };
 const statusBadge = (s) => h('span', { class: `badge ${STATUS[s].cls}` }, STATUS[s].label);
@@ -110,6 +110,15 @@ const isAdmin = () => S.me?.role === 'admin';
 const roomName = (id) => S.rooms.find((r) => r.id === id)?.name ?? `Room ${id}`;
 const slotById = (id) => S.slots.find((s) => s.id === id);
 const slotLabel = (id) => slotById(id)?.label ?? `#${id}`;
+/** Khung giờ đã kết thúc chưa (theo giờ máy). */
+const slotEnded = (date, slotId) => {
+  const sl = slotById(slotId);
+  return !!sl && new Date(`${date}T${hhmm(sl.end_time)}:00`) <= new Date();
+};
+/** Kết quả tham dự để lưu trữ: Attended / Absent / Cancelled / Not checked in (cuộc họp chưa kết thúc). */
+const attendanceOf = (r) => r.status === 'checked_in' ? 'Attended'
+  : r.status === 'cancelled' ? 'Cancelled'
+  : r.status === 'no_show' || slotEnded(r.event_date, r.slot_id) ? 'Absent' : 'Not checked in';
 const meetingOf = (roomId, slotId) => S.meetings.find((m) => m.room_id === roomId && m.slot_id === slotId);
 const meetingText = (m) => m ? (m.host ? `${m.title} · ${m.host}` : m.title) : '';
 const activeCount = (rows) => rows.filter((r) => r.status !== 'cancelled').length;
@@ -170,9 +179,21 @@ function scheduleRefresh() {
   refreshTimer = setTimeout(refresh, 400);
 }
 
+/** Supabase trả tối đa 1000 dòng mỗi lần → đọc theo trang cho đủ. */
+async function fetchAll(makeQuery, pageSize = 1000) {
+  const out = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await makeQuery().range(from, from + pageSize - 1);
+    if (error) return { data: null, error };
+    out.push(...data);
+    if (data.length < pageSize) return { data: out, error: null };
+  }
+}
+const attendeesOn = (d) => fetchAll(() => sb.from('attendees').select('*').eq('event_date', d).order('slot_id').order('created_at').order('id'));
+
 async function refresh() {
   const [att, mt] = await Promise.all([
-    sb.from('attendees').select('*').eq('event_date', S.date).order('slot_id').order('created_at').limit(5000),
+    attendeesOn(S.date),
     sb.from('meetings').select('*').eq('event_date', S.date),
   ]);
   if (att.error) { toast(errMsg(att.error), 'error'); return; }
@@ -292,7 +313,7 @@ async function updateAttendee(id, patch) {
 function AttendeeRow(r, { showPlace = false } = {}) {
   const checked = r.status === 'checked_in';
   const details = [r.full_name, r.company, r.phone, r.email, r.note && `Note: ${r.note}`,
-    r.is_walk_in && 'Walk-in', checked && `Checked in at ${fmtTime(r.checked_in_at)}`].filter(Boolean).join('\n');
+    r.is_walk_in && 'Walk-in', checked && `Checked in at ${fmtTime(r.checked_in_at)}${r.checked_in_by ? ` by ${r.checked_in_by}` : ''}`].filter(Boolean).join('\n');
   return h('li', { class: `att ${r.status}`, title: details },
     showPlace ? h('span', { class: 'att-place' }, `${roomName(r.room_id).replace(/^Room\s*/i, 'R')} ${hhmm(slotById(r.slot_id)?.start_time)}`) : null,
     h('span', { class: 'att-line' },
@@ -301,7 +322,8 @@ function AttendeeRow(r, { showPlace = false } = {}) {
     r.note ? h('span', { class: 'att-flag', 'aria-label': `Note: ${r.note}` }, '✱') : null,
     r.is_walk_in ? h('span', { class: 'att-flag walk', 'aria-label': 'Walk-in' }, 'W') : null,
     checked ? h('span', { class: 'att-time' }, fmtTime(r.checked_in_at))
-      : r.status === 'registered' ? null : statusBadge(r.status),
+      : r.status === 'registered' ? (slotEnded(r.event_date, r.slot_id) && !r.is_walk_in ? h('span', { class: 'badge st-no' }, 'Absent') : null)
+      : r.status === 'no_show' ? h('span', { class: 'badge st-no' }, 'Absent') : statusBadge(r.status),
     r.status === 'cancelled'
       ? h('button', { class: 'btn xs', onclick: () => updateAttendee(r.id, { status: 'registered' }) }, 'Restore')
       : h('button', {
@@ -326,7 +348,7 @@ function editAttendee(r) {
     f('company', 'Company / fund', { autocomplete: 'off' }),
     h('label', { class: 'field wide' }, 'Note', h('textarea', { name: 'note', rows: 2, value: r.note ?? '' })),
     h('label', { class: 'field' }, 'Status',
-      h('select', { name: 'status', value: r.status ?? 'registered' },
+      h('select', { name: 'status', value: r.status ?? (r.is_walk_in ? 'checked_in' : 'registered') },
         Object.entries(STATUS).map(([k, v]) => h('option', { value: k }, v.label)))),
     h('label', { class: 'field checkbox' },
       h('input', { type: 'checkbox', name: 'is_walk_in', checked: !!r.is_walk_in }), 'Walk-in guest'),
@@ -452,7 +474,7 @@ function StaffView() {
     h('div', { class: 'stats' },
       Stat('Checked in', `${inN}/${n}`),
       Stat('Guests', n),
-      Stat('Not arrived', slotRows.filter((r) => r.status === 'registered').length)),
+      Stat(slotEnded(S.date, S.staffSlot) ? 'Absent' : 'Not arrived', slotRows.filter((r) => r.status === 'registered').length)),
     h('div', { class: 'toolbar' },
       h('input', { id: 'staff-q', type: 'search', placeholder: 'Search name, phone, company…', value: S.staffQ,
         oninput: (e) => { S.staffQ = e.target.value; render(); } }),
@@ -522,13 +544,125 @@ function Overview() {
       Stat('Guests', live.length),
       Stat('Checked in', `${totalIn} (${live.length ? Math.round(totalIn * 100 / live.length) : 0}%)`),
       Stat('Walk-in', walkIns),
+      Stat('Absent', S.rows.filter((r) => attendanceOf(r) === 'Absent').length),
       Stat('Cancelled', S.rows.filter((r) => r.status === 'cancelled').length),
       Stat('Meetings', S.meetings.length)),
+    EndOfDayCard(),
     h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', null, `Schedule ${fmtDate(S.date)}`),
         h('span', { class: 'muted small' }, 'Click a cell to view or edit its guests')),
       h('div', { class: 'scroll-x' }, table)),
   ];
+}
+
+/** Thẻ "End of day": đánh dấu vắng mặt + tải báo cáo lưu trữ. */
+function EndOfDayCard() {
+  const pending = S.rows.filter((r) => r.status === 'registered' && !r.is_walk_in && slotEnded(r.event_date, r.slot_id));
+  return h('div', { class: 'card eod' },
+    h('div', { class: 'eod-text' },
+      h('h2', null, 'Attendance record'),
+      h('p', { class: 'muted small' },
+        'Check-ins are saved with time and staff. After each meeting ends, guests who did not check in count as Absent. ',
+        'Use "Mark absentees" to save them as No-show, then download the report to archive.')),
+    h('div', { class: 'toolbar wrap-row' },
+      h('button', { class: 'btn', disabled: !pending.length, title: pending.length ? null : 'Nobody to mark: no ended meeting has unchecked guests',
+        onclick: () => markAbsentees(pending) }, `Mark absentees (${pending.length})`),
+      h('button', { class: 'btn primary', onclick: () => exportReport() }, 'Download attendance report (.xlsx)')));
+}
+
+async function markAbsentees(list) {
+  const ok = await confirmBox(`Mark ${list.length} guests who did not check in as No-show (Absent) for ${fmtDate(S.date)}?\n\n`
+    + 'Only meetings that have already ended are included. Walk-ins and checked-in guests are not touched. You can still check someone in later.', 'Mark absent');
+  if (!ok) return;
+  try {
+    await updateIds('attendees', list.map((r) => r.id), { status: 'no_show' }, 'Marking absentees');
+    toast(`${list.length} guests marked absent`, 'success');
+  } catch (e) { toast(e.message, 'error'); }
+  await refresh();
+}
+
+/** Báo cáo lưu trữ cả sự kiện: Summary + Attendance + Absent (Excel). */
+async function exportReport() {
+  const dates = [...new Set([...(S.settings.event_dates || []), S.date])].sort();
+  toast('Preparing report…');
+  let rows = [], meetings = [];
+  try {
+    for (const d of dates) {
+      const [a, m] = await Promise.all([attendeesOn(d), sb.from('meetings').select('*').eq('event_date', d)]);
+      if (a.error || m.error) throw new Error(errMsg(a.error || m.error));
+      rows.push(...a.data); meetings.push(...m.data);
+    }
+  } catch (e) { return toast(`Could not load data: ${e.message}`, 'error'); }
+  const XLSX = await loadXlsx().catch((e) => { toast(e.message, 'error'); return null; });
+  if (!XLSX) return;
+
+  const mKey = (d, room, slot) => `${d}|${room}|${slot}`;
+  const mMap = new Map(meetings.map((m) => [mKey(m.event_date, m.room_id, m.slot_id), m]));
+  const roomOrder = (id) => S.rooms.find((x) => x.id === id)?.sort_order ?? id;
+  const slotStart = (id) => hhmm(slotById(id)?.start_time) || '';
+  const sortRows = (a, b) => a.event_date.localeCompare(b.event_date) || slotStart(a.slot_id).localeCompare(slotStart(b.slot_id))
+    || roomOrder(a.room_id) - roomOrder(b.room_id) || a.full_name.localeCompare(b.full_name);
+  rows.sort(sortRows);
+
+  const guestRow = (r) => {
+    const m = mMap.get(mKey(r.event_date, r.room_id, r.slot_id));
+    return [fmtDate(r.event_date), slotStart(r.slot_id), roomName(r.room_id), m?.title ?? '', m?.host ?? '',
+      r.full_name, r.company ?? '', attendanceOf(r), r.is_walk_in ? 'Yes' : '',
+      r.checked_in_at ? fmtTime(r.checked_in_at) : '', r.checked_in_by ?? '', r.phone ?? '', r.email ?? '', r.note ?? ''];
+  };
+  const GUEST_HEAD = ['Date', 'Time', 'Room', 'Meeting', 'Host', 'Guest', 'Company', 'Attendance', 'Walk-in',
+    'Check-in time', 'Checked in by', 'Phone', 'Email', 'Note'];
+
+  // Summary: by day, then by meeting
+  const count = (list) => {
+    const c = { reg: 0, att: 0, abs: 0, pend: 0, walk: 0, canc: 0 };
+    for (const r of list) {
+      const a = attendanceOf(r);
+      if (a === 'Cancelled') { c.canc++; continue; }
+      c.reg++;
+      if (a === 'Attended') c.att++; else if (a === 'Absent') c.abs++; else c.pend++;
+      if (r.is_walk_in) c.walk++;
+    }
+    c.rate = c.att + c.abs ? c.att / (c.att + c.abs) : '';
+    return c;
+  };
+  const line = (c) => [c.reg, c.att, c.abs, c.pend, c.walk, c.canc, c.rate];
+  const summary = [[`${S.settings.event_name} — attendance report`], [`Generated ${fmtDateTime(new Date().toISOString())} by ${S.me.email}`], [],
+    ['By day'], ['Date', 'Guests', 'Attended', 'Absent', 'Not checked in', 'Walk-ins', 'Cancelled', 'Attendance rate']];
+  const pctCells = [];
+  for (const d of dates) {
+    const c = count(rows.filter((r) => r.event_date === d));
+    if (!c.reg && !c.canc) continue;
+    summary.push([fmtDate(d), ...line(c)]); pctCells.push([summary.length - 1, 7]);
+  }
+  const all = count(rows);
+  summary.push(['Total', ...line(all)]); pctCells.push([summary.length - 1, 7]);
+  summary.push([], ['By meeting'], ['Date', 'Time', 'Room', 'Meeting', 'Host', 'Guests', 'Attended', 'Absent', 'Not checked in', 'Walk-ins', 'Cancelled', 'Attendance rate']);
+  const cells = new Map();
+  for (const r of rows) { const k = mKey(r.event_date, r.room_id, r.slot_id); if (!cells.has(k)) cells.set(k, []); cells.get(k).push(r); }
+  for (const m of meetings) { const k = mKey(m.event_date, m.room_id, m.slot_id); if (!cells.has(k)) cells.set(k, []); }
+  const keys = [...cells.keys()].map((k) => k.split('|')).sort((a, b) => a[0].localeCompare(b[0])
+    || slotStart(Number(a[2])).localeCompare(slotStart(Number(b[2]))) || roomOrder(Number(a[1])) - roomOrder(Number(b[1])));
+  for (const [d, room, slot] of keys) {
+    const m = mMap.get(mKey(d, room, slot));
+    summary.push([fmtDate(d), slotStart(Number(slot)), roomName(Number(room)), m?.title ?? '', m?.host ?? '', ...line(count(cells.get(mKey(d, room, slot))))]);
+    pctCells.push([summary.length - 1, 11]);
+  }
+
+  const wb = XLSX.utils.book_new();
+  const sheet = (aoa, widths) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = widths.map((w) => ({ wch: w })); return ws; };
+  const ws1 = sheet(summary, [12, 8, 10, 22, 14, 8, 9, 8, 14, 9, 10, 15]);
+  for (const [r, c] of pctCells) { const cell = ws1[XLSX.utils.encode_cell({ r, c })]; if (cell && typeof cell.v === 'number') cell.z = '0%'; }
+  XLSX.utils.book_append_sheet(wb, ws1, 'Summary');
+  const widths = [12, 7, 10, 20, 14, 26, 22, 14, 8, 12, 24, 14, 24, 24];
+  const att = sheet([GUEST_HEAD, ...rows.map(guestRow)], widths);
+  att['!autofilter'] = { ref: `A1:N${rows.length + 1}` };
+  XLSX.utils.book_append_sheet(wb, att, 'Attendance');
+  const absent = rows.filter((r) => attendanceOf(r) === 'Absent');
+  XLSX.utils.book_append_sheet(wb, sheet([GUEST_HEAD, ...absent.map(guestRow)], widths), 'Absent');
+  const safe = norm(S.settings.event_name || 'event').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'event';
+  XLSX.writeFile(wb, `${safe}-attendance-${todayStr()}.xlsx`);
+  toast(`Report downloaded: ${all.att} attended, ${all.abs} absent, ${all.pend} not checked in yet`, 'success');
 }
 
 function filteredAdminRows() {
@@ -562,6 +696,7 @@ function AdminList() {
       h('span', { class: 'spacer' }),
       h('button', { class: 'btn', onclick: () => importFile() }, 'Import Excel/CSV'),
       h('button', { class: 'btn', onclick: () => exportCsv(rows) }, 'Export CSV'),
+      h('button', { class: 'btn', onclick: () => exportReport() }, 'Attendance report'),
       h('button', { class: 'btn primary', onclick: () => editAttendee({
         room_id: Number(F.room) || S.rooms[0]?.id, slot_id: Number(F.slot) || S.slots[0]?.id, event_date: S.date }) }, '+ Add guest')),
     F.room && F.slot ? h('div', { class: 'room-head' },
@@ -842,9 +977,9 @@ const CSV_HEADER = ['date', 'room', 'slot', 'full_name', 'phone', 'email', 'comp
 
 function exportCsv(rows) {
   downloadCsv(`guests-${S.date}.csv`, [
-    [...CSV_HEADER, 'status', 'walk_in', 'checked_in_at'],
+    [...CSV_HEADER, 'attendance', 'walk_in', 'checked_in_at', 'checked_in_by'],
     ...rows.map((r) => [r.event_date, roomName(r.room_id), hhmm(slotById(r.slot_id)?.start_time), r.full_name, r.phone, r.email,
-      r.company, r.note, STATUS[r.status].label, r.is_walk_in ? 'x' : '', r.checked_in_at ? fmtDateTime(r.checked_in_at) : '']),
+      r.company, r.note, attendanceOf(r), r.is_walk_in ? 'x' : '', r.checked_in_at ? fmtDateTime(r.checked_in_at) : '', r.checked_in_by ?? '']),
   ]);
 }
 
@@ -1119,7 +1254,7 @@ async function planImport(guests, meetings, rooms, sync) {
   const rows = [], oldMeetings = [];
   for (const d of dates) {
     const [a, m] = await Promise.all([
-      sb.from('attendees').select('*').eq('event_date', d).limit(10000),
+      attendeesOn(d),
       sb.from('meetings').select('*').eq('event_date', d),
     ]);
     if (a.error || m.error) fail('Reading current data', a.error || m.error);

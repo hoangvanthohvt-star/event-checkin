@@ -99,6 +99,16 @@ Sửa file master trên máy rồi tải lên lại: **Guest list → Import Exc
 
 Muốn sửa nhanh 1–2 người thì sửa trực tiếp trên web: **Sửa** (đổi phòng, giờ, thông tin), **+ Thêm khách**, **Xoá hẳn**, hoặc **Sửa cuộc họp**. Người trực thấy thay đổi ngay mà không cần tải lại trang.
 
+### Lưu trữ: ai có mặt, ai vắng
+- Mỗi lần **Check in**, hệ thống lưu **giờ check-in** và **email người check-in**. Rê chuột lên tên khách để xem.
+- Khi một cuộc họp đã kết thúc, khách chưa check-in sẽ hiện nhãn **Absent**.
+- Cuối mỗi ngày, vào **Overview → Attendance record → Mark absentees** để lưu cố định những khách này là *No-show*. Nếu sau đó khách đến muộn, vẫn bấm Check in được bình thường.
+- **Download attendance report (.xlsx)** (ở Overview hoặc Guest list) xuất file Excel cho **toàn bộ các ngày**:
+  - **Summary:** theo ngày và theo từng cuộc họp: số khách, có mặt, vắng, walk-in, huỷ, tỷ lệ tham dự.
+  - **Attendance:** mọi khách, kèm cuộc họp, người chủ trì, Attended/Absent/Cancelled, giờ và người check-in.
+  - **Absent:** danh sách khách vắng mặt.
+- Khách walk-in do người trực thêm mặc định là **Checked in**.
+
 ### Trong ngày sự kiện
 - **Người trực** mở link trên điện thoại. App tự chọn khung giờ hiện tại; họ bấm **Check in** khi khách đến, hoặc **+ Add guest** cho walk-in. Không giới hạn số chỗ.
 - **Admin** xem lưới tổng quan 8×7 cập nhật realtime, bấm vào ô để xem danh sách. Bấm **Sửa** để chuyển khách sang phòng/khung giờ khác. 

@@ -79,6 +79,8 @@ create table if not exists public.attendees (
   updated_by    text
 );
 create index if not exists attendees_lookup_idx on public.attendees (event_date, room_id, slot_id);
+-- Ai đã check-in khách (email nhân sự) — để lưu trữ sau sự kiện
+alter table public.attendees add column if not exists checked_in_by text;
 
 -- Cuộc họp trong từng ô (ngày × phòng × khung giờ), vd. "GMD 1" do "VY" chủ trì
 create table if not exists public.meetings (
@@ -198,11 +200,16 @@ begin
   new.updated_at := now();
   new.updated_by := coalesce(v_user, new.updated_by);
 
-  -- Thời điểm check-in
+  -- Thời điểm check-in + ai check-in (lưu lại để xuất báo cáo)
   if new.status = 'checked_in' and (tg_op = 'INSERT' or old.status is distinct from 'checked_in') then
     new.checked_in_at := now();
-  elsif new.status <> 'checked_in' then
+    new.checked_in_by := v_user;
+  elsif new.status = 'checked_in' then
+    new.checked_in_at := old.checked_in_at;
+    new.checked_in_by := old.checked_in_by;
+  else
     new.checked_in_at := null;
+    new.checked_in_by := null;
   end if;
 
   -- (Không giới hạn số chỗ: sức chứa phòng không được kiểm tra)
