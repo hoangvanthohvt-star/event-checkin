@@ -582,6 +582,77 @@ async function markAbsentees(list) {
 }
 
 /** Báo cáo lưu trữ cả sự kiện: Summary + Attendance + Absent (Excel). */
+/** Xuất dữ liệu hiện tại theo đúng bố cục file master (mỗi ngày 1 khối cột) để sửa rồi nhập lại.
+ *  Hàng 1: "Day N - dd/mm/yyyy" · Hàng 2: tên phòng · Hàng 4: email người trực · hàng giờ: cuộc họp · bên dưới: "Tên - Công ty". */
+async function exportMaster(dates) {
+  dates = [...new Set(dates)].sort();
+  toast('Preparing Excel…');
+  const rows = [], meetings = [];
+  try {
+    for (const d of dates) {
+      const [a, m] = await Promise.all([attendeesOn(d), sb.from('meetings').select('*').eq('event_date', d)]);
+      if (a.error || m.error) throw new Error(errMsg(a.error || m.error));
+      rows.push(...a.data.filter((r) => r.status !== 'cancelled')); meetings.push(...m.data);
+    }
+  } catch (e) { return toast(`Could not load data: ${e.message}`, 'error'); }
+  const [st, as] = await Promise.all([sb.from('staff').select('*'), sb.from('room_assignments').select('*')]);
+  const activeStaff = new Set((st.data || []).filter((x) => x.active && x.role !== 'admin').map((x) => x.email));
+  const XLSX = await loadXlsx().catch((e) => { toast(e.message, 'error'); return null; });
+  if (!XLSX) return;
+
+  const rooms = [...S.rooms].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id);
+  const W = rooms.length + 2;                         // cột giờ + các phòng + 1 cột trống ngăn cách
+  const allDays = [...new Set([...(S.settings.event_dates || []), ...dates])].sort();
+  const guestText = (r) => (r.company && r.company !== r.full_name ? `${r.full_name} - ${r.company}` : r.full_name);
+  const cell = new Map();                             // "date|room|slot" -> guests
+  for (const r of rows.sort((a, b) => a.created_at.localeCompare(b.created_at))) {
+    const k = `${r.event_date}|${r.room_id}|${r.slot_id}`;
+    if (!cell.has(k)) cell.set(k, []);
+    cell.get(k).push(guestText(r));
+  }
+  const mMap = new Map(meetings.map((m) => [`${m.event_date}|${m.room_id}|${m.slot_id}`, m]));
+  // Mỗi khung giờ chiếm (số khách nhiều nhất trong mọi phòng/ngày + 2) dòng, giống file gốc
+  const height = (slotId) => Math.max(0, ...dates.flatMap((d) => rooms.map((r) => (cell.get(`${d}|${r.id}|${slotId}`) || []).length))) + 2;
+
+  const aoa = [];
+  const put = (r, c, v) => { while (aoa.length <= r) aoa.push([]); aoa[r][c] = v; };
+  const merges = [];
+  dates.forEach((d, bi) => {
+    const c0 = bi * W;                                // cột giờ của khối
+    put(0, c0 + 1, `Day ${allDays.indexOf(d) + 1} - ${fmtDate(d)}`);
+    merges.push({ s: { r: 0, c: c0 + 1 }, e: { r: 0, c: c0 + rooms.length } });
+    rooms.forEach((room, i) => {
+      // Tiêu đề phải dạng "Room N" (N = số phòng) để nhập lại đúng phòng
+      const m = room.name.match(/^room\s*(\d+)/i);
+      put(1, c0 + 1 + i, m && Number(m[1]) === room.id ? room.name : `Room ${room.id}`);
+      const emails = (as.data || []).filter((x) => x.room_id === room.id && (!x.event_date || x.event_date === d) && activeStaff.has(x.email)).map((x) => x.email);
+      put(3, c0 + 1 + i, emails.join(', '));
+    });
+    put(3, c0, 'Room staff (email)');
+    let r0 = 5;
+    for (const sl of S.slots) {
+      put(r0, c0, hhmm(sl.start_time));
+      rooms.forEach((room, i) => {
+        const m = mMap.get(`${d}|${room.id}|${sl.id}`);
+        if (m) put(r0, c0 + 1 + i, m.host ? `${m.title} - ${m.host}` : m.title);
+        (cell.get(`${d}|${room.id}|${sl.id}`) || []).forEach((g, k) => put(r0 + 1 + k, c0 + 1 + i, g));
+      });
+      r0 += height(sl.id);
+    }
+  });
+  for (const row of aoa) for (let i = 0; i < row.length; i++) if (row[i] === undefined) row[i] = '';
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!merges'] = merges;
+  ws['!cols'] = dates.flatMap(() => [{ wch: 10 }, ...rooms.map(() => ({ wch: 28 })), { wch: 3 }]);
+  ws['!freeze'] = { xSplit: 0, ySplit: 2 };
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Schedule');
+  const safe = norm(S.settings.event_name || 'event').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'event';
+  const tag = dates.length === 1 ? dates[0] : `${dates[0]}_to_${dates[dates.length - 1]}`;
+  XLSX.writeFile(wb, `${safe}-master-${tag}.xlsx`);
+  toast(`Downloaded ${rows.length} guests, ${meetings.length} meetings. Edit it, then upload with Import Excel/CSV.`, 'success');
+}
+
 async function exportReport() {
   const dates = [...new Set([...(S.settings.event_dates || []), S.date])].sort();
   toast('Preparing report…');
@@ -697,6 +768,8 @@ function AdminList() {
       h('button', { class: 'btn', onclick: () => importFile() }, 'Import Excel/CSV'),
       h('button', { class: 'btn', onclick: () => exportCsv(rows) }, 'Export CSV'),
       h('button', { class: 'btn', onclick: () => exportReport() }, 'Attendance report'),
+      h('button', { class: 'btn', title: 'Download the current schedule in the master layout, edit it, then import it back',
+        onclick: () => exportMaster([S.date]) }, 'Download this day (master Excel)'),
       h('button', { class: 'btn primary', onclick: () => editAttendee({
         room_id: Number(F.room) || S.rooms[0]?.id, slot_id: Number(F.slot) || S.slots[0]?.id, event_date: S.date }) }, '+ Add guest')),
     F.room && F.slot ? h('div', { class: 'room-head' },
@@ -1353,7 +1426,7 @@ async function runImport(data, blockDates, removeRooms, sync = false, confirmPla
           known.add(email); report.staff++;
         }
         const key = `${email}|${r.room_id}|${r.date ?? ''}`;
-        if (!assigned.has(key)) {
+        if (!assigned.has(key) && !assigned.has(`${email}|${r.room_id}|`)) { // đã phân công "mọi ngày" thì thôi
           const { error } = await sb.from('room_assignments').insert({ email, room_id: r.room_id, event_date: r.date });
           if (error) fail(`Assigning ${email}`, error);
           assigned.add(key); report.assign++;
@@ -1521,11 +1594,14 @@ function importFile() {
   } }, 'Import');
 
   const close = openModal('Import from Excel / CSV', h('div', { class: 'stack' },
+    h('p', { class: 'small' }, h('strong', null, 'Tip: '), 'download the current data below, edit it in Excel, then upload it here — no need to rebuild the file.'),
     h('p', { class: 'small' }, 'Two layouts are supported: the ', h('strong', null, 'master file'),
       ' (header row "Room 6 (60) | Room 5 (40) …", one column block per day, the cell on each time row is the meeting, guests below it) or a ',
       h('strong', null, 'workbook with one sheet per room'), '.'),
     h('div', { class: 'toolbar wrap-row' },
-      h('a', { class: 'btn small', href: 'template-master.xlsx', download: true }, 'Master template'),
+      h('button', { type: 'button', class: 'btn small primary', onclick: () => exportMaster([S.date]) }, `Current data: ${fmtDate(S.date)}`),
+      h('button', { type: 'button', class: 'btn small', onclick: () => exportMaster((S.settings.event_dates || []).length ? S.settings.event_dates : [S.date]) }, 'Current data: all days'),
+      h('a', { class: 'btn small', href: 'template-master.xlsx', download: true }, 'Empty master template'),
       h('a', { class: 'btn small', href: 'template-per-room.xlsx', download: true }, 'One-sheet-per-room template'),
       h('a', { class: 'btn small', href: 'sample-data.xlsx', download: true }, 'Sample data to try')),
     file, preview), [h('button', { type: 'button', class: 'btn', onclick: () => close() }, 'Close'), importBtn]);

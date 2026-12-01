@@ -88,6 +88,8 @@ Không bao giờ dùng `service_role` / secret key ở đây.
    - Muốn tạo lại file mẫu: `python3 tools/make_template.py` (thêm `--sample` để có dữ liệu giả).
 
 ### Cập nhật Excel trong lúc diễn ra sự kiện (đồng bộ)
+**Không cần làm lại file:** trong **Guest list** bấm **Download this day (master Excel)** (hoặc trong hộp *Import*: **Current data: dd/mm** / **all days**) để tải dữ liệu hiện tại đúng bố cục master: ngày ở hàng 1, Room 6 → Room 1, email người trực ở hàng 4, cuộc họp và khách theo giờ. Sửa file rồi tải lên lại; ngày được đọc tự động. Khi import có thể **tick riêng từng ngày**, ngày không tick sẽ không bị đổi.
+
 Sửa file master trên máy rồi tải lên lại: **Guest list → Import Excel/CSV**. Ô **"Đồng bộ với file"** mặc định được bật với file master.
 - Khách mới có trong file thì được **thêm**.
 - Khách không còn trong file thì chuyển sang **Đã huỷ**. Không xoá hẳn: vẫn còn trong Nhật ký và bấm **Khôi phục** được.
