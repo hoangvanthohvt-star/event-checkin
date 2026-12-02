@@ -101,6 +101,16 @@ Sửa file master trên máy rồi tải lên lại: **Guest list → Import Exc
 
 Muốn sửa nhanh 1–2 người thì sửa trực tiếp trên web: **Sửa** (đổi phòng, giờ, thông tin), **+ Thêm khách**, **Xoá hẳn**, hoặc **Sửa cuộc họp**. Người trực thấy thay đổi ngay mà không cần tải lại trang.
 
+### Tên viết khác nhau nhưng là cùng một người
+Khi tải file lên, trước khi áp dụng sẽ hiện hộp **Review changes**:
+- **Possibly the same person, written differently:** trong cùng một cuộc họp, người trên web không còn trong file được ghép với người mới trong file có tên gần giống. Ví dụ `Jon - Consi` ≈ `Jonathan - Consillium`, `Suthee K Asset` ≈ `Suthee - K Asset`, `Phu - AA` ≈ `Phu - Alpha Absolute`.
+  - **Tick** (mặc định) = cùng người: tên trên web được sửa theo file, **giữ nguyên check-in** (giờ và người check-in), không tạo trùng.
+  - **Bỏ tick** = khác người: xử lý như thêm người mới và huỷ người cũ.
+- **Similar names inside the file:** cảnh báo tên gần giống nhau trong cùng một cuộc họp ngay trong file (cả hai vẫn được nhập).
+- Dòng **Result** cho biết kết quả cuối cùng và cập nhật ngay khi bạn tick hoặc bỏ tick.
+
+Cùng tên nhưng khác quỹ (`Alex - East Cap` / `Alex - Fiera`) **không** bị ghép.
+
 ### Lưu trữ: ai có mặt, ai vắng
 - Mỗi lần **Check in**, hệ thống lưu **giờ check-in** và **email người check-in**. Rê chuột lên tên khách để xem.
 - Khi một cuộc họp đã kết thúc, khách chưa check-in sẽ hiện nhãn **Absent**.

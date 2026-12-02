@@ -260,3 +260,15 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .preview tr.skipped td { opacity: .45; }
 .preview td input[type=checkbox] { width: 18px; height: 18px; }
 .att-list.wide { grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); }
+
+/* Import review: possible same person */
+.modal-body h3 { font-size: 1rem; margin: 0; }
+.match-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.match { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.match:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.match input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+.match-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.match-row { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.match-tag { font-size: .7rem; font-weight: 700; text-transform: uppercase; color: var(--muted); min-width: 52px; }
+.match-tag.file { color: var(--accent); }
+.review-summary { font-weight: 600; margin: 0; padding-top: 8px; border-top: 1px solid var(--border); }

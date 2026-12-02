@@ -1313,6 +1313,68 @@ async function parseImportFile(f) {
 const keyText = (t) => norm(t).replace(/\s+/g, ' ').trim();
 // Trùng = cùng ngày, phòng, khung giờ, họ tên VÀ công ty ("Alex - East Cap" khác "Alex - Fiera")
 const guestKey = (g) => `${g.event_date}|${g.room_id}|${g.slot_id}|${keyText(g.full_name)}|${keyText(g.company)}`;
+const cellKey = (g) => `${g.event_date}|${g.room_id}|${g.slot_id}`;
+
+// ---- Nhận ra "cùng một người, viết khác": Jon - Consi ≈ Jonathan - Consillium, Suthee K Asset ≈ Suthee - K Asset
+function lev(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+const ratio = (a, b) => (!a && !b ? 1 : 1 - lev(a, b) / Math.max(a.length, b.length));
+// bỏ phần "(1 attendee)" khi so tên: "NSR (1 attendee)" ≠ "KTX (1 attendee)"
+const toks = (t) => keyText(t).replace(/\(?\s*\d+\s*attendees?\s*\)?/g, ' ').replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+function nameSim(a, b) {
+  const A = toks(a), B = toks(b);
+  if (!A.length || !B.length) return 0;
+  const sa = A.join(' '), sb = B.join(' ');
+  if (sa === sb) return 1;
+  let best = ratio(sa, sb);
+  // Mọi từ của tên ngắn đều khớp (bằng nhau, viết tắt đầu từ ≥3 ký tự, hoặc gõ sai nhẹ) một từ của tên dài
+  const [S2, L2] = A.length <= B.length ? [A, B] : [B, A];
+  const used = new Set();
+  let hits = 0;
+  for (const t of S2) {
+    const j = L2.findIndex((u, i) => !used.has(i) && (u === t
+      || (Math.min(t.length, u.length) >= 3 && (u.startsWith(t) || t.startsWith(u)))
+      || (Math.min(t.length, u.length) >= 4 && ratio(t, u) >= 0.75)));
+    if (j >= 0) { used.add(j); hits++; }
+  }
+  if (hits === S2.length && (S2.length > 1 || S2[0].length >= 3)) best = Math.max(best, 0.8 + 0.2 * S2.length / L2.length);
+  return best;
+}
+function companySim(a, b) {
+  const A = toks(a), B = toks(b);
+  const sa = A.join(' '), sb = B.join(' ');
+  if (!sa && !sb) return 1;
+  if (!sa || !sb) return 0.7;                                   // một bên không ghi công ty
+  if (sa === sb || sa.replace(/ /g, '') === sb.replace(/ /g, '')) return 1;   // Black Rock = Blackrock
+  if (Math.min(sa.length, sb.length) >= 2 && (sa.startsWith(sb) || sb.startsWith(sa))) return 0.9; // Consi ≈ Consillium, Dr ≈ Dragon
+  const initials = (T) => T.map((t) => t[0]).join('');
+  if ((A.length === 1 && B.length > 1 && A[0] === initials(B)) || (B.length === 1 && A.length > 1 && B[0] === initials(A))) return 0.85; // AA = Alpha Absolute
+  return Math.max(ratio(sa, sb), nameSim(a, b));
+}
+/** 0 = khác người; > 0 = có thể cùng người (càng gần 1 càng chắc). */
+function personSim(x, y) {
+  const n = nameSim(x.full_name, y.full_name);
+  const c = companySim(x.company, y.company);
+  if (n < 0.75 || c < 0.6) return 0;
+  return 0.75 * n + 0.25 * c;
+}
+/** Ghép cặp tốt nhất (mỗi người chỉ ghép 1 lần). */
+function bestPairs(left, right, min = 0.75) {
+  const cand = [];
+  left.forEach((l, i) => right.forEach((r, j) => { const sc = personSim(l, r); if (sc >= min) cand.push([sc, i, j]); }));
+  cand.sort((a, b) => b[0] - a[0]);
+  const ul = new Set(), ur = new Set(), out = [];
+  for (const [sc, i, j] of cand) if (!ul.has(i) && !ur.has(j)) { ul.add(i); ur.add(j); out.push({ score: sc, a: left[i], b: right[j] }); }
+  return out;
+}
 
 /** So sánh file với dữ liệu trên web. sync = true: khách không còn trong file → huỷ, cuộc họp không còn → xoá. */
 async function planImport(guests, meetings, rooms, sync) {
@@ -1336,7 +1398,8 @@ async function planImport(guests, meetings, rooms, sync) {
   const byKey = new Map();
   for (const r of rows) { const k = guestKey(r); if (!byKey.has(k) || byKey.get(k).status === 'cancelled') byKey.set(k, r); }
   const fileKeys = new Set();
-  const plan = { add: [], restore: [], cancel: [], same: 0, dupInFile: 0, mAdd: [], mUpdate: [], mDelete: [] };
+  const plan = { add: [], restore: [], cancel: [], same: 0, dupInFile: 0, mAdd: [], mUpdate: [], mDelete: [],
+    matches: [], renames: [], fileDups: [] };
   for (const g of guests) {
     const k = guestKey(g);
     if (fileKeys.has(k)) { plan.dupInFile++; continue; }
@@ -1350,6 +1413,20 @@ async function planImport(guests, meetings, rooms, sync) {
     // Chỉ huỷ khách "đã đăng ký"/"vắng" do nhập file; giữ người đã check-in và walk-in người trực thêm
     plan.cancel = rows.filter((r) => scope.has(`${r.event_date}|${r.room_id}`) && !fileKeys.has(guestKey(r))
       && (r.status === 'registered' || r.status === 'no_show') && !r.is_walk_in);
+  }
+  // Có thể là cùng người viết khác: trong cùng 1 cuộc họp, người trên web không còn trong file ↔ người mới trong file
+  const byCell = (list) => { const mp = new Map(); for (const x of list) { const k = cellKey(x); if (!mp.has(k)) mp.set(k, []); mp.get(k).push(x); } return mp; };
+  const oldByCell = byCell(rows.filter((r) => r.status !== 'cancelled' && !fileKeys.has(guestKey(r))));
+  for (const [k, adds] of byCell(plan.add)) {
+    const olds = oldByCell.get(k);
+    if (olds) plan.matches.push(...bestPairs(olds, adds).map((m) => ({ ...m, old: m.a, neu: m.b })));
+  }
+  // Tên gần giống nhau ngay trong file (cùng cuộc họp)
+  const seenFile = new Set();
+  for (const [, list] of byCell(guests.filter((g) => { const k = guestKey(g); if (seenFile.has(k)) return false; seenFile.add(k); return true; }))) {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      if (personSim(list[i], list[j]) >= 0.85) plan.fileDups.push([list[i], list[j]]);
+    }
   }
   const mKey = (m) => `${m.event_date}|${m.room_id}|${m.slot_id}`;
   const oldM = new Map(oldMeetings.map((m) => [mKey(m), m]));
@@ -1451,7 +1528,12 @@ async function runImport(data, blockDates, removeRooms, sync = false, confirmPla
   report.meetings = plan.mAdd.length + plan.mUpdate.length;
   report.meetingsDeleted = plan.mDelete.length;
 
-  // 5. Khách: thêm mới / khôi phục / huỷ
+  // 5. Khách: đổi tên (cùng người viết khác, giữ check-in) / thêm mới / khôi phục / huỷ
+  for (const rn of plan.renames) {
+    const { error } = await sb.from('attendees').update({ full_name: rn.full_name, company: rn.company }).eq('id', rn.id);
+    if (error) fail(`Updating ${rn.full_name}`, error);
+  }
+  report.renamed = plan.renames.length;
   for (let i = 0; i < plan.add.length; i += 500) {
     const { error } = await sb.from('attendees').insert(plan.add.slice(i, i + 500));
     if (error) fail(`Importing guests (batch ${i / 500 + 1})`, error);
@@ -1464,6 +1546,68 @@ async function runImport(data, blockDates, removeRooms, sync = false, confirmPla
   report.dupInFile = plan.dupInFile;
   report.guests = plan.add.length;
   return report;
+}
+
+/** Hộp xem lại trước khi áp dụng: tên có thể trùng người (chọn từng cặp), trùng trong file, huỷ/khôi phục, xoá cuộc họp. */
+function reviewPlan(plan) {
+  if (!plan.cancel.length && !plan.restore.length && !plan.mDelete.length && !plan.matches.length && !plan.fileDups.length) return Promise.resolve(true);
+  const place = (g) => `${roomName(g.room_id)} · ${hhmm(slotById(g.slot_id)?.start_time)} · ${fmtDate(g.event_date)}`;
+  const who = (g) => [h('strong', null, g.full_name), g.company ? h('span', { class: 'muted' }, ` · ${g.company}`) : null];
+  const names = (list) => list.slice(0, 8).map((g) => `${g.full_name} (${place(g)})`).join('; ') + (list.length > 8 ? `; … and ${list.length - 8} more` : '');
+  const checks = plan.matches.map(() => h('input', { type: 'checkbox', checked: true }));
+  const summary = h('p', { class: 'review-summary' });
+  const cancelP = h('p', { class: 'small' });
+  const recount = () => {
+    const same = plan.matches.filter((_, i) => checks[i].checked);
+    const sameOld = new Set(same.map((m) => m.old.id)), sameNew = new Set(same.map((m) => m.neu));
+    const adds = plan.add.filter((g) => !sameNew.has(g)).length;
+    const cancelList = plan.cancel.filter((r) => !sameOld.has(r.id));
+    const cancels = cancelList.length;
+    cancelP.replaceChildren(...(cancels ? [h('strong', null, 'No longer in the file → Cancelled: '), names(cancelList)] : []));
+    cancelP.hidden = !cancels;
+    summary.textContent = `Result: ${same.length} name updates (check-in kept), ${adds} new guests, ${cancels} cancelled`
+      + (plan.restore.length ? `, ${plan.restore.length} restored` : '') + (plan.mDelete.length ? `, ${plan.mDelete.length} meetings deleted` : '') + '.';
+  };
+  checks.forEach((c) => c.addEventListener('change', recount));
+  recount();
+  const body = h('div', { class: 'stack' },
+    plan.matches.length ? h('div', { class: 'stack' },
+      h('h3', null, `Possibly the same person, written differently (${plan.matches.length})`),
+      h('p', { class: 'small muted' }, 'Ticked = same person: the name on the site is updated to the file and their check-in is kept. Untick if they are different people.'),
+      h('ul', { class: 'match-list' }, plan.matches.map((m, i) => h('li', null,
+        h('label', { class: 'match' }, checks[i],
+          h('span', { class: 'match-body' },
+            h('span', { class: 'match-row' }, h('span', { class: 'match-tag' }, 'On site'), who(m.old),
+              m.old.status === 'checked_in' ? h('span', { class: 'att-time' }, ` ✓ ${fmtTime(m.old.checked_in_at)}`) : null),
+            h('span', { class: 'match-row' }, h('span', { class: 'match-tag file' }, 'In file'), who(m.neu)),
+            h('span', { class: 'small muted' }, `${place(m.neu)} · ${Math.round(m.score * 100)}% similar`))))))) : null,
+    plan.fileDups.length ? h('div', { class: 'stack' },
+      h('h3', null, `Similar names inside the file (${plan.fileDups.length})`),
+      h('p', { class: 'small muted' }, 'Both will be imported. If they are the same person, fix the Excel and upload again.'),
+      h('ul', { class: 'small' }, plan.fileDups.map(([x, y]) => h('li', null, `${x.full_name}${x.company ? ' · ' + x.company : ''}  ↔  ${y.full_name}${y.company ? ' · ' + y.company : ''}  (${place(x)})`)))) : null,
+    cancelP,
+    plan.restore.length ? h('p', { class: 'small' }, h('strong', null, 'Back in the file → Restored: '), names(plan.restore)) : null,
+    plan.mDelete.length ? h('p', { class: 'small' }, h('strong', null, 'Meetings deleted: '), plan.mDelete.map((m) => `${m.title} (${roomName(m.room_id)})`).join(', ')) : null,
+    summary);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (ok) {
+        const same = plan.matches.filter((_, i) => checks[i].checked);
+        const sameOld = new Set(same.map((m) => m.old.id)), sameNew = new Set(same.map((m) => m.neu));
+        plan.renames = same.map((m) => ({ id: m.old.id, full_name: m.neu.full_name, company: m.neu.company ?? null }));
+        plan.add = plan.add.filter((g) => !sameNew.has(g));
+        plan.cancel = plan.cancel.filter((r) => !sameOld.has(r.id));
+      }
+      resolve(ok); close();
+    };
+    const close = openModal('Review changes', body, [
+      h('button', { type: 'button', class: 'btn', onclick: () => finish(false) }, 'Cancel'),
+      h('button', { type: 'button', class: 'btn primary', onclick: () => finish(true) }, 'Apply'),
+    ]);
+  });
 }
 
 function addDays(d, n) { const x = new Date(`${d}T12:00:00`); x.setDate(x.getDate() + n); return x.toLocaleDateString('sv'); }
@@ -1561,21 +1705,11 @@ function importFile() {
     importBtn.disabled = true;
     importBtn.textContent = 'Importing…';
     try {
-      const r = await runImport(data, blockDates, removeBox?.checked, syncBox.checked, async (plan) => {
-        if (!plan.cancel.length && !plan.restore.length && !plan.mDelete.length) return true;
-        const names = (list) => list.slice(0, 8).map((g) => `${g.full_name} (${roomName(g.room_id)}, ${hhmm(slotById(g.slot_id)?.start_time)}, ${fmtDate(g.event_date)})`).join('; ')
-          + (list.length > 8 ? `; … and ${list.length - 8} more` : '');
-        return confirmBox([
-          `New guests: ${plan.add.length}.`,
-          plan.cancel.length ? `Cancel ${plan.cancel.length} guests no longer in the file: ${names(plan.cancel)}.` : '',
-          plan.restore.length ? `Restore ${plan.restore.length} cancelled guests: ${names(plan.restore)}.` : '',
-          plan.mDelete.length ? `Delete ${plan.mDelete.length} meetings no longer in the file: ${plan.mDelete.map((m) => `${m.title} (${roomName(m.room_id)})`).join(', ')}.` : '',
-          'Continue?',
-        ].filter(Boolean).join('\n\n'), 'Sync');
-      });
+      const r = await runImport(data, blockDates, removeBox?.checked, syncBox.checked, reviewPlan);
       if (!r) { importBtn.disabled = false; importBtn.textContent = 'Import'; return; }
       toast(`Imported ${r.guests} guests` + (r.dup ? `, ${r.dup} unchanged` : '') +
         (r.dupInFile ? `, ${r.dupInFile} duplicate rows in file skipped` : '') +
+        (r.renamed ? `, ${r.renamed} names updated` : '') +
         (r.cancelled ? `, ${r.cancelled} cancelled` : '') + (r.restored ? `, ${r.restored} restored` : '') +
         (r.meetingsDeleted ? `, ${r.meetingsDeleted} meetings deleted` : '') +
         (r.meetings ? `, ${r.meetings} meetings added/updated` : '') +
